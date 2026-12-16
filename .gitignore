@@ -18,7 +18,7 @@ coverage.html
 configs/*.env
 !configs/example.env
 
-# Editor
+# Editor & OS
 .vscode/settings.json
 .idea/
 *.swp
@@ -29,13 +29,9 @@ configs/*.env
 /vendor/
 
 # Secrets
-configs/apns_key.p8
 *.pem
 *.key
 *.p12
-
-# Generated code (can be regenerated)
-db/sqlc/*.go
 
 # Logs
 *.log
@@ -43,7 +39,7 @@ db/sqlc/*.go
 # Git worktrees
 .worktrees/
 
-# Private research, brainstorms, and scratch notes (never public)
+# Private research and scratch notes
 docs/private/
 docs/*.private.md
 docs/superpowers/

@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package ib.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+// KnowledgeService manages projects, repositories, versioned business rules,
+// company guidelines, decisions, and deterministic Context Packs for agents.
+service KnowledgeService {
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/projects"
+      body: "*"
+    };
+  }
+
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/projects"
+    };
+  }
+
+  rpc CreateBusinessRule(CreateBusinessRuleRequest) returns (CreateBusinessRuleResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/projects/{project_slug}/rules"
+      body: "*"
+    };
+  }
+
+  rpc CompileContextPack(CompileContextPackRequest) returns (CompileContextPackResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/projects/{project_slug}/context"
+      body: "*"
+    };
+  }
+}
+
+enum ProjectKind {
+  PROJECT_KIND_UNSPECIFIED = 0;
+  PROJECT_KIND_SOFTWARE = 1;
+  PROJECT_KIND_GENERAL = 2;
+}
+
+enum RuleSeverity {
+  RULE_SEVERITY_UNSPECIFIED = 0;
+  RULE_SEVERITY_MUST = 1;
+  RULE_SEVERITY_SHOULD = 2;
+  RULE_SEVERITY_MAY = 3;
+}
+
+message Project {
+  string id = 1;
+  string slug = 2;
+  string name = 3;
+  string description = 4;
+  ProjectKind kind = 5;
+  int32 max_pending_human_reviews = 6;
+  google.protobuf.Timestamp created_at = 7;
+}
+
+message CreateProjectRequest {
+  string slug = 1;
+  string name = 2;
+  string description = 3;
+  ProjectKind kind = 4;
+  int32 max_pending_human_reviews = 5;
+}
+
+message CreateProjectResponse {
+  Project project = 1;
+}
+
+message ListProjectsRequest {}
+
+message ListProjectsResponse {
+  repeated Project projects = 1;
+}
+
+message BusinessRule {
+  string id = 1;
+  string project_id = 2;
+  string rule_key = 3;
+  string title = 4;
+  string statement = 5;
+  string rationale = 6;
+  RuleSeverity severity = 7;
+  repeated string domains = 8;
+  int32 version = 9;
+  string content_hash = 10;
+}
+
+message CreateBusinessRuleRequest {
+  string project_slug = 1;
+  string rule_key = 2;
+  string title = 3;
+  string statement = 4;
+  string rationale = 5;
+  RuleSeverity severity = 6;
+  repeated string domains = 7;
+  string source_ref = 8;
+}
+
+message CreateBusinessRuleResponse {
+  BusinessRule rule = 1;
+}
+
+message GuidelineSnippet {
+  string slug = 1;
+  string title = 2;
+  string category = 3;
+  RuleSeverity severity = 4;
+  string body = 5;
+  int32 version = 6;
+}
+
+message CompileContextPackRequest {
+  string project_slug = 1;
+  string task_id = 2;
+  string query = 3;
+  repeated string domains = 4;
+  int32 max_advisory_items = 5;
+}
+
+message CompileContextPackResponse {
+  string context_hash = 1;
+  repeated GuidelineSnippet mandatory_guidelines = 2;
+  repeated BusinessRule applicable_rules = 3;
+  repeated string advisory_snippets = 4;
+  int32 estimated_tokens = 5;
+}
