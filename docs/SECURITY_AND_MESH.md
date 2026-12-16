@@ -21,8 +21,9 @@ Coding Agent (T3 / Herdr / Claude / Headless Worker)
   │
   ▼  RPC: ExecuteCapability(capability="github.open_pr", params={branch, title, body})
 Infinite Brain Capability Broker (server-side)
-  ├── 1. Verify IB_TASK_TOKEN signature, expiry, and active task lease + fencing_token
+  ├── 1. Verify IB_TASK_TOKEN signature, expiry, and that the agent holds the live task lease + fencing_token
   ├── 2. Check Policy: is capability allowed for (project, task.role, repo)?
+  │      (pushes are denied when the lease branch, write_scope, or server-computed diff is empty)
   ├── 3. Fetch/mint short-lived credential from SecretStore (AWS KMS/Secrets Manager or OpenBao)
   ├── 4. Execute scoped operation server-side (or return single-use presigned URL)
   ├── 5. Scrub response payload (strip any tokens/auth headers)

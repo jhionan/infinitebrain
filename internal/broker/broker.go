@@ -58,6 +58,8 @@ type ExecutionRequest struct {
 	FencingToken int64
 	Capability   Capability
 	Resource     string
+	// ChangedFiles must be computed server-side from the pushed diff, never copied from the
+	// agent's own report: the write_scope check is only as trustworthy as this list.
 	ChangedFiles []string
 	Payload      map[string]string
 }

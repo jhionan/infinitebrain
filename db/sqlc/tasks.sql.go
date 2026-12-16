@@ -57,12 +57,20 @@ func (q *Queries) CreateTaskLease(ctx context.Context, arg CreateTaskLeaseParams
 }
 
 const expireStaleLeases = `-- name: ExpireStaleLeases :many
-UPDATE task_leases
-SET status   = 'expired',
-    ended_at = now()
-WHERE status = 'active'
-  AND expires_at < now()
-RETURNING id, task_id, agent_id, fencing_token
+WITH expired AS (
+    UPDATE task_leases
+    SET status   = 'expired',
+        ended_at = now()
+    WHERE status = 'active'
+      AND expires_at < now()
+    RETURNING id, task_id, agent_id, fencing_token
+), released AS (
+    DELETE FROM resource_locks rl
+    USING expired
+    WHERE rl.lease_id = expired.id
+)
+SELECT id, task_id, agent_id, fencing_token
+FROM expired
 `
 
 type ExpireStaleLeasesRow struct {
@@ -72,6 +80,7 @@ type ExpireStaleLeasesRow struct {
 	FencingToken int64     `json:"fencing_token"`
 }
 
+// Expires overdue leases and releases their resource locks in the same statement.
 func (q *Queries) ExpireStaleLeases(ctx context.Context) ([]ExpireStaleLeasesRow, error) {
 	rows, err := q.db.Query(ctx, expireStaleLeases)
 	if err != nil {
@@ -167,6 +176,20 @@ func (q *Queries) ListActiveWriteScopeLocks(ctx context.Context, projectID uuid.
 	return items, nil
 }
 
+const lockTaskClaims = `-- name: LockTaskClaims :exec
+
+SELECT pg_advisory_xact_lock(hashtextextended('ib.claim_task', 0))
+`
+
+// Swarm Scheduler & Anti-Collision Task Leasing queries.
+// pgx sends a nil Go slice as NULL, so array arguments are coalesced to '{}'.
+// Serializes claims until the transaction ends. Must be the first statement of every claim
+// transaction: a claim can only see the resource_locks of claims that already committed.
+func (q *Queries) LockTaskClaims(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockTaskClaims)
+	return err
+}
+
 const markTaskClaimed = `-- name: MarkTaskClaimed :one
 UPDATE tasks
 SET status        = 'claimed',
@@ -215,16 +238,16 @@ func (q *Queries) MarkTaskClaimed(ctx context.Context, id uuid.UUID) (Task, erro
 }
 
 const pickNextClaimableTask = `-- name: PickNextClaimableTask :one
-
 SELECT t.id, t.project_id, t.initiative_id, t.plan_revision_id, t.repository_id, t.task_key, t.title, t.instructions, t.role_kind, t.assignee_kind, t.assigned_user_id, t.wave, t.priority, t.status, t.write_scope, t.exclusive_locks, t.required_capabilities, t.acceptance_ids, t.context_hash, t.context_stale, t.fencing_token, t.attempts, t.max_attempts, t.budget_usd, t.spent_usd, t.due_at, t.created_at, t.updated_at
 FROM tasks t
-JOIN projects p ON p.id = t.project_id
+JOIN projects p ON p.id = t.project_id AND p.archived_at IS NULL
+JOIN initiatives i ON i.id = t.initiative_id AND i.status IN ('executing', 'verifying')
 WHERE t.status = 'ready'
   AND t.assignee_kind = 'agent'
   AND t.attempts < t.max_attempts
-  AND t.required_capabilities <@ $1::text[]
+  AND t.required_capabilities <@ coalesce($1::text[], '{}')
   AND (
-      cardinality($2::uuid[]) = 0
+      cardinality(coalesce($2::uuid[], '{}')) = 0
       OR t.project_id = ANY($2::uuid[])
   )
   AND NOT EXISTS (
@@ -232,8 +255,22 @@ WHERE t.status = 'ready'
       FROM resource_locks rl
       JOIN task_leases tl ON tl.id = rl.lease_id AND tl.status = 'active'
       WHERE rl.project_id = t.project_id
-        AND rl.lock_kind = 'logical'
-        AND rl.resource_key = ANY(t.exclusive_locks)
+        AND (
+            (rl.lock_kind = 'logical' AND rl.resource_key = ANY(t.exclusive_locks))
+            OR (
+                rl.lock_kind = 'write_scope'
+                AND (
+                    rl.repository_id = t.repository_id
+                    OR rl.repository_id IS NULL
+                    OR t.repository_id IS NULL
+                )
+                AND EXISTS (
+                    SELECT 1
+                    FROM unnest(t.write_scope) AS wanted(scope)
+                    WHERE write_scopes_overlap(rl.resource_key, wanted.scope)
+                )
+            )
+        )
   )
 ORDER BY t.wave ASC, t.priority DESC, t.created_at ASC
 FOR UPDATE OF t SKIP LOCKED
@@ -245,9 +282,9 @@ type PickNextClaimableTaskParams struct {
 	ProjectIds        []uuid.UUID `json:"project_ids"`
 }
 
-// Swarm Scheduler & Anti-Collision Task Leasing queries.
 // Atomically locks the highest-priority ready agent task whose capabilities
-// match the caller and whose logical locks do not collide with any active lease.
+// match the caller, whose initiative is in an execution stage, and whose exclusive
+// locks and write_scope do not collide with any active lease.
 func (q *Queries) PickNextClaimableTask(ctx context.Context, arg PickNextClaimableTaskParams) (Task, error) {
 	row := q.db.QueryRow(ctx, pickNextClaimableTask, arg.AgentCapabilities, arg.ProjectIds)
 	var i Task
@@ -289,6 +326,7 @@ DELETE FROM resource_locks
 WHERE lease_id = $1
 `
 
+// Must run in the transaction that ends a lease; a leftover logical lock blocks later claims.
 func (q *Queries) ReleaseResourceLocksByLease(ctx context.Context, leaseID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, releaseResourceLocksByLease, leaseID)
 	return err

@@ -15,6 +15,8 @@ Every piece of work enters Infinite Brain as an **Initiative** belonging to a Pr
 
 Any non-terminal state can transition to `paused` (budget/breaker/human hold) or `cancelled`.
 
+Pausing records the stage in `initiatives.paused_from_status`. A resume returns to that stage, or rewinds to an earlier work stage (`spec_drafting`, `planning`, `executing`, `verifying`). It never moves past a gate that was still pending.
+
 ---
 
 ## 2. State Machine Diagram (`factory` Track)
@@ -46,8 +48,8 @@ stateDiagram-v2
     awaiting_evidence_review --> spec_drafting : Gate 3 Rejected (target=spec)
 
     integrating --> done : Merge Queue landed all repo PRs
-    paused --> executing : Human resumes
-    paused --> planning : Human re-plans
+    paused --> executing : Human resumes (paused in executing or later)
+    paused --> planning : Human re-plans (paused in planning or later)
 ```
 
 ---
@@ -73,6 +75,17 @@ Retrying coding 3 times cannot fix a wrong requirement or bad UX. Every Gate rej
 | `plan` | Task boundaries collided, missing repo/dependency, wrong test plan | Moves initiative to `planning`, regenerates affected DAG subgraph while preserving already-verified tasks |
 | `implementation` | Code defect, missing AC assertion, minor UI misalignment | Moves initiative to `executing`, creates targeted `fix` Task(s) pinned to failing AC + review comment + evidence link, skips re-approving unaffected tasks |
 
+Each gate accepts only the targets its reviewer can judge, so a rejection never moves work forward:
+
+| Gate | Decided in | Allowed `rejection_target` |
+|---|---|---|
+| `spec` | `awaiting_spec_review` | `spec` |
+| `design`, `plan` | `awaiting_plan_review` | `spec`, `design`, `plan` |
+| `evidence` | `awaiting_evidence_review` | all (`fast` track: `implementation` only) |
+| `code_review` | `verifying` | `implementation` |
+
+A decision for a gate the initiative is not waiting on fails with `FailedPrecondition`. Gate 2 moves to `executing` only when both `design` and `plan` are approved for the same plan revision.
+
 Every approval or rejection is pinned to the exact immutable `spec_revision_id`, `plan_revision_id`, and `submission_id` reviewed.
 
 ---
@@ -88,9 +101,10 @@ Every approval or rejection is pinned to the exact immutable `spec_revision_id`,
 - Wave `k` tasks only become `ready` when all `blocks` predecessors reach `verified` or `merged`.
 
 ### 4.2 Atomic Task Claiming (`FOR UPDATE SKIP LOCKED`)
-An eligible agent requests work with its `agent_id`, `capabilities` (e.g., `["go", "postgres"]`), and optional `project_ids`. Inside a single PostgreSQL transaction:
+An eligible agent requests work with its `agent_id`, `capabilities` (e.g., `["go", "postgres"]`), and optional `project_ids`. Inside a single PostgreSQL transaction that starts with `LockTaskClaims` (claims run one at a time, so each sees the locks taken by the previous one):
 1. Select highest-priority `ready` task where:
    - `assignee_kind = 'agent'`
+   - The initiative is `executing` or `verifying`, and the project is not archived
    - All `required_capabilities` are a subset of the agent's `capabilities`
    - Zero active `resource_locks` overlap the task's `write_scope` globs or `exclusive_locks`
    - Project active review queue is below `human_review_wip_limit`

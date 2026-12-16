@@ -4,6 +4,9 @@
 
 BIN_DIR := bin
 
+# Loads .env when present. Variables already set in the environment win over the file.
+LOAD_ENV := if [ -f .env ]; then env_before="$$(export -p)"; set -a; . ./.env; set +a; eval "$$env_before"; fi;
+
 all: fmt vet lint test build
 
 build:
@@ -13,7 +16,7 @@ build:
 	go build -ldflags="-s -w" -o $(BIN_DIR)/ib-bridge ./cmd/ib-bridge
 
 run: build
-	@./$(BIN_DIR)/ib-server
+	@$(LOAD_ENV) ./$(BIN_DIR)/ib-server
 
 test:
 	go test -race -count=1 -timeout=60s ./...
@@ -38,13 +41,13 @@ db-generate:
 	sqlc generate
 
 db-migrate:
-	go run ./cmd/ib migrate up
+	@$(LOAD_ENV) go run ./cmd/ib migrate up
 
 db-rollback:
-	go run ./cmd/ib migrate down
+	@$(LOAD_ENV) go run ./cmd/ib migrate down
 
 db-status:
-	go run ./cmd/ib migrate status
+	@$(LOAD_ENV) go run ./cmd/ib migrate status
 
 docker-up:
 	docker compose up -d

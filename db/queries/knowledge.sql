@@ -1,8 +1,16 @@
 -- Knowledge & Truth Plane queries (Guidelines, Business Rules, Decisions).
+-- pgx sends a nil Go slice as NULL, so array arguments are coalesced to '{}'.
 
 -- name: CreateBusinessRule :one
 INSERT INTO business_rules (project_id, rule_key, title, severity, domains, created_by)
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES (
+    sqlc.arg(project_id),
+    sqlc.arg(rule_key),
+    sqlc.arg(title),
+    sqlc.arg(severity),
+    coalesce(sqlc.arg(domains)::text[], '{}'),
+    sqlc.narg(created_by)
+)
 RETURNING *;
 
 -- name: InsertBusinessRuleVersion :one
@@ -33,7 +41,7 @@ WHERE br.project_id = $1
   AND br.active = true
   AND (
       br.severity = 'must'
-      OR cardinality(sqlc.arg(domains)::text[]) = 0
+      OR cardinality(coalesce(sqlc.arg(domains)::text[], '{}')) = 0
       OR br.domains && sqlc.arg(domains)::text[]
   )
 ORDER BY br.severity ASC, br.rule_key ASC;
@@ -59,7 +67,7 @@ WHERE g.active = true
   AND (g.project_id IS NULL OR g.project_id = $1)
   AND (
       g.severity = 'must'
-      OR cardinality(sqlc.arg(domains)::text[]) = 0
+      OR cardinality(coalesce(sqlc.arg(domains)::text[], '{}')) = 0
       OR g.domains && sqlc.arg(domains)::text[]
   )
 ORDER BY g.project_id NULLS FIRST, g.severity ASC, g.slug ASC;

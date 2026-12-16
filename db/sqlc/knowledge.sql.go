@@ -14,7 +14,14 @@ import (
 const createBusinessRule = `-- name: CreateBusinessRule :one
 
 INSERT INTO business_rules (project_id, rule_key, title, severity, domains, created_by)
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES (
+    $1,
+    $2,
+    $3,
+    $4,
+    coalesce($5::text[], '{}'),
+    $6
+)
 RETURNING id, project_id, rule_key, title, severity, domains, active, current_version, created_by, created_at, updated_at
 `
 
@@ -28,6 +35,7 @@ type CreateBusinessRuleParams struct {
 }
 
 // Knowledge & Truth Plane queries (Guidelines, Business Rules, Decisions).
+// pgx sends a nil Go slice as NULL, so array arguments are coalesced to '{}'.
 func (q *Queries) CreateBusinessRule(ctx context.Context, arg CreateBusinessRuleParams) (BusinessRule, error) {
 	row := q.db.QueryRow(ctx, createBusinessRule,
 		arg.ProjectID,
@@ -118,7 +126,7 @@ WHERE g.active = true
   AND (g.project_id IS NULL OR g.project_id = $1)
   AND (
       g.severity = 'must'
-      OR cardinality($2::text[]) = 0
+      OR cardinality(coalesce($2::text[], '{}')) = 0
       OR g.domains && $2::text[]
   )
 ORDER BY g.project_id NULLS FIRST, g.severity ASC, g.slug ASC
@@ -196,7 +204,7 @@ WHERE br.project_id = $1
   AND br.active = true
   AND (
       br.severity = 'must'
-      OR cardinality($2::text[]) = 0
+      OR cardinality(coalesce($2::text[], '{}')) = 0
       OR br.domains && $2::text[]
   )
 ORDER BY br.severity ASC, br.rule_key ASC

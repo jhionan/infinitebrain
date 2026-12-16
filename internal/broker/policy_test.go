@@ -3,82 +3,111 @@ package broker_test
 import (
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/rian/infinite_brain/internal/broker"
 	"github.com/rian/infinite_brain/pkg/apperr"
 )
 
-func TestAuthorizeRequest_EnforcesFencingCapsBranchAndScope(t *testing.T) {
-	lease := broker.TaskLeaseSnapshot{
-		ActiveFencingToken: 7,
-		AllowedCaps:        []broker.Capability{broker.CapGitPushBranch, broker.CapEvidencePresignPut},
-		AllowedWriteScope:  []string{"internal/billing/**", "db/migrations/*billing*.sql"},
-		ExpectedBranch:     "ib/daas-12/task-3-a1",
-	}
+const leasedBranch = "ib/daas-12/task-3-a1"
 
+type fixture struct {
+	now   time.Time
+	lease broker.TaskLeaseSnapshot
+	req   broker.ExecutionRequest
+}
+
+// validPush returns a lease and a push request that AuthorizeRequest accepts.
+// Each test changes one thing about it.
+func validPush() *fixture {
+	now := time.Date(2026, time.December, 16, 12, 0, 0, 0, time.UTC)
+	projectID, taskID, agentID := uuid.New(), uuid.New(), uuid.New()
+	return &fixture{
+		now: now,
+		lease: broker.TaskLeaseSnapshot{
+			ProjectID:          projectID,
+			TaskID:             taskID,
+			AgentID:            agentID,
+			Status:             broker.LeaseStatusActive,
+			ExpiresAt:          now.Add(time.Minute),
+			ActiveFencingToken: 7,
+			AllowedCaps:        []broker.Capability{broker.CapGitPushBranch, broker.CapEvidencePresignPut},
+			AllowedWriteScope:  []string{"internal/billing/**", "db/migrations/*billing*.sql"},
+			ExpectedBranch:     leasedBranch,
+		},
+		req: broker.ExecutionRequest{
+			ProjectID:    projectID,
+			TaskID:       taskID,
+			AgentID:      agentID,
+			FencingToken: 7,
+			Capability:   broker.CapGitPushBranch,
+			Resource:     leasedBranch,
+			ChangedFiles: []string{"internal/billing/invoice.go", "internal/billing/sub/calc.go"},
+		},
+	}
+}
+
+func TestAuthorizeRequest_Allows(t *testing.T) {
 	tests := []struct {
-		name    string
-		req     broker.ExecutionRequest
-		wantErr error
+		name   string
+		mutate func(*fixture)
 	}{
-		{
-			name: "valid push inside write_scope",
-			req: broker.ExecutionRequest{
-				FencingToken: 7,
-				Capability:   broker.CapGitPushBranch,
-				Resource:     "ib/daas-12/task-3-a1",
-				ChangedFiles: []string{"internal/billing/invoice.go", "internal/billing/sub/calc.go"},
-			},
-		},
-		{
-			name: "stale fencing token rejected",
-			req: broker.ExecutionRequest{
-				FencingToken: 6,
-				Capability:   broker.CapEvidencePresignPut,
-			},
-			wantErr: apperr.ErrPreconditionFailed,
-		},
-		{
-			name: "disallowed capability rejected",
-			req: broker.ExecutionRequest{
-				FencingToken: 7,
-				Capability:   broker.CapGitHubOpenPR,
-			},
-			wantErr: apperr.ErrForbidden,
-		},
-		{
-			name: "push to main rejected",
-			req: broker.ExecutionRequest{
-				FencingToken: 7,
-				Capability:   broker.CapGitPushBranch,
-				Resource:     "main",
-				ChangedFiles: []string{"internal/billing/invoice.go"},
-			},
-			wantErr: apperr.ErrForbidden,
-		},
-		{
-			name: "edit outside write_scope rejected",
-			req: broker.ExecutionRequest{
-				FencingToken: 7,
-				Capability:   broker.CapGitPushBranch,
-				Resource:     "ib/daas-12/task-3-a1",
-				ChangedFiles: []string{"internal/auth/middleware.go"},
-			},
-			wantErr: apperr.ErrForbidden,
-		},
+		{"push inside write_scope", func(*fixture) {}},
+		{"evidence upload for a task without branch or write_scope", func(f *fixture) {
+			f.lease.ExpectedBranch = ""
+			f.lease.AllowedWriteScope = nil
+			f.req.Capability = broker.CapEvidencePresignPut
+			f.req.Resource = ""
+			f.req.ChangedFiles = nil
+		}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := broker.AuthorizeRequest(&tt.req, &lease)
-			if tt.wantErr != nil {
-				if !errors.Is(err, tt.wantErr) {
-					t.Fatalf("err = %v, want %v", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
+			f := validPush()
+			tt.mutate(f)
+			if err := broker.AuthorizeRequest(&f.req, &f.lease, f.now); err != nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestAuthorizeRequest_Denies(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*fixture)
+		wantErr error
+	}{
+		{"stale fencing token", func(f *fixture) { f.req.FencingToken = 6 }, apperr.ErrPreconditionFailed},
+		{"capability not allowed", func(f *fixture) { f.req.Capability = broker.CapGitHubOpenPR }, apperr.ErrForbidden},
+		{"push to main", func(f *fixture) { f.req.Resource = "main" }, apperr.ErrForbidden},
+		{"edit outside write_scope", func(f *fixture) { f.req.ChangedFiles = []string{"internal/auth/middleware.go"} }, apperr.ErrForbidden},
+
+		{"lease without a branch", func(f *fixture) { f.lease.ExpectedBranch = "" }, apperr.ErrForbidden},
+		{"lease and request both without a branch", func(f *fixture) {
+			f.lease.ExpectedBranch = ""
+			f.req.Resource = ""
+		}, apperr.ErrForbidden},
+		{"task without write_scope", func(f *fixture) { f.lease.AllowedWriteScope = nil }, apperr.ErrForbidden},
+		{"push without changed files", func(f *fixture) { f.req.ChangedFiles = nil }, apperr.ErrForbidden},
+
+		{"another agent's lease", func(f *fixture) { f.req.AgentID = uuid.New() }, apperr.ErrForbidden},
+		{"another task's lease", func(f *fixture) { f.req.TaskID = uuid.New() }, apperr.ErrForbidden},
+		{"another project's lease", func(f *fixture) { f.req.ProjectID = uuid.New() }, apperr.ErrForbidden},
+		{"lease no longer active", func(f *fixture) { f.lease.Status = "released" }, apperr.ErrPreconditionFailed},
+		{"lease status not loaded", func(f *fixture) { f.lease.Status = "" }, apperr.ErrPreconditionFailed},
+		{"lease expired but not reaped yet", func(f *fixture) { f.lease.ExpiresAt = f.now }, apperr.ErrPreconditionFailed},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := validPush()
+			tt.mutate(f)
+			if err := broker.AuthorizeRequest(&f.req, &f.lease, f.now); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
 		})
 	}

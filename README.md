@@ -128,7 +128,7 @@ docs/
 # 1. Start local infrastructure (PostgreSQL 18 + pgvector, MinIO)
 make docker-up
 
-# 2. Configure environment
+# 2. Configure environment (make run and make db-* load .env; exported variables win over it)
 cp configs/example.env .env
 
 # 3. Apply embedded Goose migrations

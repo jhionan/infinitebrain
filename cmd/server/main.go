@@ -42,13 +42,7 @@ func runServer() error {
 
 	logger := newLogger(cfg.App)
 
-	pool, err := database.NewPool(ctx, database.PoolConfig{
-		DSN:              cfg.Database.URL,
-		MaxConns:         cfg.Database.MaxConns,
-		MinConns:         cfg.Database.MinConns,
-		MaxConnLifetime:  cfg.Database.MaxConnLifetime,
-		RegisterPGVector: true,
-	})
+	pool, err := database.NewPool(ctx, poolConfig(cfg.Database))
 	if err != nil {
 		return fmt.Errorf("connecting to database: %w", err)
 	}
@@ -63,6 +57,15 @@ func runServer() error {
 	}
 
 	return serveGracefully(ctx, cfg.Server, handler, logger, cfg.App.Environment)
+}
+
+// poolConfig applies the configured limits on top of the application pool defaults.
+func poolConfig(cfg config.DatabaseConfig) database.PoolConfig {
+	poolCfg := database.DefaultPoolConfig(cfg.URL)
+	poolCfg.MaxConns = cfg.MaxConns
+	poolCfg.MinConns = cfg.MinConns
+	poolCfg.MaxConnLifetime = cfg.MaxConnLifetime
+	return poolCfg
 }
 
 func serveGracefully(
