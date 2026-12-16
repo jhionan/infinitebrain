@@ -1,5 +1,4 @@
-// Package config handles loading and validating application configuration.
-// All config is read from environment variables (12-factor app).
+// Package config loads and validates fail-fast configuration from environment variables.
 package config
 
 import (
@@ -10,166 +9,136 @@ import (
 	"time"
 )
 
-// Config holds all application configuration.
+// Supported application environments.
+const (
+	EnvLocal      = "local"
+	EnvStaging    = "staging"
+	EnvProduction = "production"
+)
+
+// Config holds all runtime settings for the Infinite Brain control plane.
 type Config struct {
 	App      AppConfig
-	Database DatabaseConfig
-	Valkey   ValkeyConfig
-	Auth     AuthConfig
-	AI       AIConfig
-	Storage  StorageConfig
 	Server   ServerConfig
+	Database DatabaseConfig
+	Storage  StorageConfig
+	Auth     AuthConfig
 }
 
-// AppConfig holds general application settings.
+// AppConfig holds application identity and logging settings.
 type AppConfig struct {
 	Name        string
-	Environment string // local, staging, production
-	LogLevel    string
+	Environment string // local | staging | production
 	Version     string
+	LogLevel    string // debug | info | warn | error
 }
 
-// DatabaseConfig holds PostgreSQL settings.
+// ServerConfig holds HTTP/Connect server listener settings.
+type ServerConfig struct {
+	Port            string
+	ReadTimeout     time.Duration
+	WriteTimeout    time.Duration
+	IdleTimeout     time.Duration
+	ShutdownTimeout time.Duration
+}
+
+// DatabaseConfig holds PostgreSQL connection pool parameters.
 type DatabaseConfig struct {
 	URL             string
-	MaxOpenConns    int
-	MaxIdleConns    int
-	ConnMaxLifetime time.Duration
+	MaxConns        int32
+	MinConns        int32
+	MaxConnLifetime time.Duration
 }
 
-// ValkeyConfig holds Valkey connection settings.
-type ValkeyConfig struct {
-	URL      string
-	Password string
-	DB       int
-}
-
-// AuthConfig holds JWT and auth settings.
-type AuthConfig struct {
-	JWTSecret            string
-	ArgonPepper          string
-	AccessTokenDuration  time.Duration
-	RefreshTokenDuration time.Duration
-}
-
-// AIConfig holds AI provider settings.
-type AIConfig struct {
-	AnthropicAPIKey string
-	OpenAIAPIKey    string
-	DefaultProvider string // "anthropic" or "openai"
-}
-
-// StorageConfig holds S3-compatible storage settings.
+// StorageConfig holds S3-compatible evidence bucket settings.
 type StorageConfig struct {
-	Bucket    string
-	Endpoint  string
-	AccessKey string
-	SecretKey string
-	Region    string
-	UseSSL    bool
+	Bucket   string
+	Endpoint string
+	Region   string
 }
 
-// ServerConfig holds HTTP server settings.
-type ServerConfig struct {
-	Port         string
-	ReadTimeout  time.Duration
-	WriteTimeout time.Duration
-	IdleTimeout  time.Duration
+// AuthConfig holds OIDC (Microsoft Entra ID / Zitadel) settings.
+type AuthConfig struct {
+	OIDCIssuerURL string
+	OIDCClientID  string
+	DevAuthBypass bool
 }
 
-// Load reads configuration from environment variables.
-// Returns an error if any required variable is missing or invalid.
+// Load reads environment variables and validates all required settings.
 func Load() (*Config, error) {
 	cfg := &Config{
 		App: AppConfig{
 			Name:        getEnv("APP_NAME", "infinite-brain"),
 			Environment: getEnv("APP_ENV", "local"),
-			LogLevel:    getEnv("LOG_LEVEL", "info"),
 			Version:     getEnv("APP_VERSION", "dev"),
-		},
-		Database: DatabaseConfig{
-			URL:             requireEnv("DATABASE_URL"),
-			MaxOpenConns:    getEnvInt("DB_MAX_OPEN_CONNS", 25),
-			MaxIdleConns:    getEnvInt("DB_MAX_IDLE_CONNS", 5),
-			ConnMaxLifetime: getEnvDuration("DB_CONN_MAX_LIFETIME", 5*time.Minute),
-		},
-		Valkey: ValkeyConfig{
-			URL:      requireEnv("VALKEY_URL"),
-			Password: getEnv("VALKEY_PASSWORD", ""),
-			DB:       getEnvInt("VALKEY_DB", 0),
-		},
-		Auth: AuthConfig{
-			JWTSecret:            requireEnv("JWT_SECRET"),
-			ArgonPepper:          requireEnv("ARGON_PEPPER"),
-			AccessTokenDuration:  getEnvDuration("JWT_ACCESS_DURATION", 15*time.Minute),
-			RefreshTokenDuration: getEnvDuration("JWT_REFRESH_DURATION", 7*24*time.Hour),
-		},
-		AI: AIConfig{
-			AnthropicAPIKey: requireEnv("ANTHROPIC_API_KEY"),
-			OpenAIAPIKey:    getEnv("OPENAI_API_KEY", ""),
-			DefaultProvider: getEnv("AI_DEFAULT_PROVIDER", "anthropic"),
-		},
-		Storage: StorageConfig{
-			Bucket:    requireEnv("S3_BUCKET"),
-			Endpoint:  requireEnv("S3_ENDPOINT"),
-			AccessKey: requireEnv("S3_ACCESS_KEY"),
-			SecretKey: requireEnv("S3_SECRET_KEY"),
-			Region:    getEnv("S3_REGION", "us-east-1"),
-			UseSSL:    getEnvBool("S3_USE_SSL", true),
+			LogLevel:    getEnv("LOG_LEVEL", "info"),
 		},
 		Server: ServerConfig{
-			Port:         getEnv("PORT", "8080"),
-			ReadTimeout:  getEnvDuration("SERVER_READ_TIMEOUT", 15*time.Second),
-			WriteTimeout: getEnvDuration("SERVER_WRITE_TIMEOUT", 15*time.Second),
-			IdleTimeout:  getEnvDuration("SERVER_IDLE_TIMEOUT", 60*time.Second),
+			Port:            getEnv("PORT", "8080"),
+			ReadTimeout:     getEnvDuration("SERVER_READ_TIMEOUT", 15*time.Second),
+			WriteTimeout:    getEnvDuration("SERVER_WRITE_TIMEOUT", 30*time.Second),
+			IdleTimeout:     getEnvDuration("SERVER_IDLE_TIMEOUT", 60*time.Second),
+			ShutdownTimeout: getEnvDuration("SERVER_SHUTDOWN_TIMEOUT", 10*time.Second),
+		},
+		Database: DatabaseConfig{
+			URL:             os.Getenv("DATABASE_URL"),
+			MaxConns:        int32(getEnvInt("DB_MAX_CONNS", 25)), //nolint:gosec // bounded config value
+			MinConns:        int32(getEnvInt("DB_MIN_CONNS", 5)),  //nolint:gosec // bounded config value
+			MaxConnLifetime: getEnvDuration("DB_MAX_CONN_LIFETIME", 30*time.Minute),
+		},
+		Storage: StorageConfig{
+			Bucket:   getEnv("S3_BUCKET", "infinitebrain-evidence"),
+			Endpoint: os.Getenv("S3_ENDPOINT"),
+			Region:   getEnv("S3_REGION", "us-east-1"),
+		},
+		Auth: AuthConfig{
+			OIDCIssuerURL: os.Getenv("OIDC_ISSUER_URL"),
+			OIDCClientID:  os.Getenv("OIDC_CLIENT_ID"),
+			DevAuthBypass: getEnvBool("AUTH_DEV_BYPASS", false),
 		},
 	}
 
-	if err := cfg.validate(); err != nil {
-		return nil, fmt.Errorf("config validation: %w", err)
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("validating config: %w", err)
 	}
-
 	return cfg, nil
 }
 
-// validate checks all required fields and business rules.
-func (c *Config) validate() error {
+// Validate checks invariants across all required settings.
+func (c *Config) Validate() error {
 	var errs []error
 
-	if len(c.Auth.JWTSecret) < 32 {
-		errs = append(errs, errors.New("JWT_SECRET must be at least 32 characters"))
+	switch c.App.Environment {
+	case EnvLocal, EnvStaging, EnvProduction:
+	default:
+		errs = append(errs, fmt.Errorf("APP_ENV must be local, staging, or production; got %q", c.App.Environment))
 	}
 
-	if len(c.Auth.ArgonPepper) < 32 {
-		errs = append(errs, errors.New("ARGON_PEPPER must be at least 32 characters"))
+	if c.Database.URL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+	if c.Database.MaxConns <= 0 {
+		errs = append(errs, errors.New("DB_MAX_CONNS must be greater than zero"))
+	}
+	if c.Database.MinConns < 0 || c.Database.MinConns > c.Database.MaxConns {
+		errs = append(errs, errors.New("DB_MIN_CONNS must be between 0 and DB_MAX_CONNS"))
+	}
+	if c.App.Environment == EnvProduction && c.Auth.DevAuthBypass {
+		errs = append(errs, errors.New("AUTH_DEV_BYPASS cannot be enabled in production"))
+	}
+	if c.App.Environment == EnvProduction && (c.Auth.OIDCIssuerURL == "" || c.Auth.OIDCClientID == "") {
+		errs = append(errs, errors.New("OIDC_ISSUER_URL and OIDC_CLIENT_ID are required in production"))
 	}
 
-	validEnvs := map[string]bool{"local": true, "staging": true, "production": true}
-	if !validEnvs[c.App.Environment] {
-		errs = append(errs, fmt.Errorf("APP_ENV must be one of: local, staging, production; got %q", c.App.Environment))
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
 	}
-
-	validProviders := map[string]bool{"anthropic": true, "openai": true}
-	if !validProviders[c.AI.DefaultProvider] {
-		errs = append(errs, fmt.Errorf("AI_DEFAULT_PROVIDER must be one of: anthropic, openai; got %q", c.AI.DefaultProvider))
-	}
-
-	return errors.Join(errs...)
+	return nil
 }
 
-// IsProduction returns true when running in production.
+// IsProduction reports whether the server is running in production mode.
 func (c *Config) IsProduction() bool {
-	return c.App.Environment == "production"
-}
-
-func requireEnv(key string) string {
-	v := os.Getenv(key)
-	if v == "" {
-		// We store the error; validate() will surface it.
-		// Returning empty string lets Load() collect all missing vars at once.
-		return ""
-	}
-	return v
+	return c.App.Environment == EnvProduction
 }
 
 func getEnv(key, fallback string) string {

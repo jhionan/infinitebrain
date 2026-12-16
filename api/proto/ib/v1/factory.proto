@@ -1,0 +1,151 @@
+syntax = "proto3";
+
+package ib.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+// FactoryService drives the end-to-end Software Factory lifecycle:
+// Intake -> Spec (Gate 1) -> Design & Plan (Gate 2) -> Execution -> QA Evidence (Gate 3) -> Integration.
+service FactoryService {
+  rpc CreateInitiative(CreateInitiativeRequest) returns (CreateInitiativeResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/projects/{project_slug}/initiatives"
+      body: "*"
+    };
+  }
+
+  rpc GetInitiative(GetInitiativeRequest) returns (GetInitiativeResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/initiatives/{initiative_id}"
+    };
+  }
+
+  rpc SubmitReviewDecision(SubmitReviewDecisionRequest) returns (SubmitReviewDecisionResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/initiatives/{initiative_id}/reviews"
+      body: "*"
+    };
+  }
+
+  rpc PresignEvidenceUpload(PresignEvidenceUploadRequest) returns (PresignEvidenceUploadResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/initiatives/{initiative_id}/evidence/presign"
+      body: "*"
+    };
+  }
+}
+
+enum ExecutionTrack {
+  EXECUTION_TRACK_UNSPECIFIED = 0;
+  EXECUTION_TRACK_FACTORY = 1;
+  EXECUTION_TRACK_FAST = 2;
+}
+
+enum InitiativeStatus {
+  INITIATIVE_STATUS_UNSPECIFIED = 0;
+  INITIATIVE_STATUS_INTAKE = 1;
+  INITIATIVE_STATUS_SPEC_DRAFTING = 2;
+  INITIATIVE_STATUS_AWAITING_SPEC_REVIEW = 3;
+  INITIATIVE_STATUS_PLANNING = 4;
+  INITIATIVE_STATUS_AWAITING_PLAN_REVIEW = 5;
+  INITIATIVE_STATUS_EXECUTING = 6;
+  INITIATIVE_STATUS_VERIFYING = 7;
+  INITIATIVE_STATUS_AWAITING_EVIDENCE_REVIEW = 8;
+  INITIATIVE_STATUS_INTEGRATING = 9;
+  INITIATIVE_STATUS_DONE = 10;
+  INITIATIVE_STATUS_PAUSED = 11;
+  INITIATIVE_STATUS_CANCELLED = 12;
+}
+
+enum ReviewGate {
+  REVIEW_GATE_UNSPECIFIED = 0;
+  REVIEW_GATE_SPEC = 1;
+  REVIEW_GATE_DESIGN = 2;
+  REVIEW_GATE_PLAN = 3;
+  REVIEW_GATE_EVIDENCE = 4;
+  REVIEW_GATE_CODE_REVIEW = 5;
+}
+
+enum ReviewDecision {
+  REVIEW_DECISION_UNSPECIFIED = 0;
+  REVIEW_DECISION_APPROVED = 1;
+  REVIEW_DECISION_CHANGES_REQUESTED = 2;
+}
+
+enum RejectionTarget {
+  REJECTION_TARGET_UNSPECIFIED = 0;
+  REJECTION_TARGET_SPEC = 1;
+  REJECTION_TARGET_DESIGN = 2;
+  REJECTION_TARGET_PLAN = 3;
+  REJECTION_TARGET_IMPLEMENTATION = 4;
+}
+
+message Initiative {
+  string id = 1;
+  string project_id = 2;
+  string initiative_key = 3;
+  string title = 4;
+  string raw_input = 5;
+  ExecutionTrack track = 6;
+  InitiativeStatus status = 7;
+  string external_source = 8;
+  string external_id = 9;
+  string external_url = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message CreateInitiativeRequest {
+  string project_slug = 1;
+  string title = 2;
+  string raw_input = 3;
+  ExecutionTrack track = 4;
+  string external_source = 5;
+  string external_id = 6;
+  string external_url = 7;
+}
+
+message CreateInitiativeResponse {
+  Initiative initiative = 1;
+}
+
+message GetInitiativeRequest {
+  string initiative_id = 1;
+}
+
+message GetInitiativeResponse {
+  Initiative initiative = 1;
+}
+
+message SubmitReviewDecisionRequest {
+  string initiative_id = 1;
+  ReviewGate gate = 2;
+  ReviewDecision decision = 3;
+  RejectionTarget rejection_target = 4;
+  string summary = 5;
+  string spec_revision_id = 6;
+  string plan_revision_id = 7;
+  string submission_id = 8;
+}
+
+message SubmitReviewDecisionResponse {
+  InitiativeStatus new_status = 1;
+  string review_id = 2;
+}
+
+message PresignEvidenceUploadRequest {
+  string initiative_id = 1;
+  string task_id = 2;
+  string kind = 3;
+  string title = 4;
+  string mime_type = 5;
+  int64 size_bytes = 6;
+  int64 fencing_token = 7;
+}
+
+message PresignEvidenceUploadResponse {
+  string evidence_id = 1;
+  string upload_url = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}

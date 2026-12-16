@@ -1,0 +1,136 @@
+syntax = "proto3";
+
+package ib.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+// SwarmService handles atomic multi-agent task leasing, heartbeats,
+// secretless capability execution, durable messaging, and ib-bridge streams.
+service SwarmService {
+  rpc ClaimTask(ClaimTaskRequest) returns (ClaimTaskResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/swarm/tasks/claim"
+      body: "*"
+    };
+  }
+
+  rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/swarm/leases/{lease_id}/renew"
+      body: "*"
+    };
+  }
+
+  rpc SubmitTask(SubmitTaskRequest) returns (SubmitTaskResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/swarm/tasks/{task_id}/submit"
+      body: "*"
+    };
+  }
+
+  rpc PostMessage(PostMessageRequest) returns (PostMessageResponse) {
+    option (google.api.http) = {
+      post: "/api/v1/channels/{channel_slug}/messages"
+      body: "*"
+    };
+  }
+
+  // BridgeStream connects ib-bridge daemons (T3, Herdr, Headless) to the Hub
+  // for live presence, idle-safe message delivery, and push task dispatch.
+  rpc BridgeStream(stream BridgeStreamRequest) returns (stream BridgeStreamResponse);
+}
+
+message ClaimTaskRequest {
+  string agent_id = 1;
+  repeated string capabilities = 2;
+  repeated string project_ids = 3;
+  int32 lease_ttl_seconds = 4;
+}
+
+message ClaimedTask {
+  string task_id = 1;
+  string task_key = 2;
+  string initiative_id = 3;
+  string lease_id = 4;
+  int64 fencing_token = 5;
+  string title = 6;
+  string instructions = 7;
+  string branch_name = 8;
+  repeated string write_scope = 9;
+  string context_hash = 10;
+  google.protobuf.Timestamp lease_expires_at = 11;
+}
+
+message ClaimTaskResponse {
+  ClaimedTask task = 1;
+}
+
+message RenewLeaseRequest {
+  string lease_id = 1;
+  int64 fencing_token = 2;
+  int32 extend_seconds = 3;
+}
+
+message RenewLeaseResponse {
+  google.protobuf.Timestamp expires_at = 1;
+}
+
+message SubmitTaskRequest {
+  string task_id = 1;
+  string lease_id = 2;
+  int64 fencing_token = 3;
+  string branch_name = 4;
+  string commit_sha = 5;
+  string summary = 6;
+  repeated string changed_files = 7;
+  int64 token_input = 8;
+  int64 token_output = 9;
+}
+
+message SubmitTaskResponse {
+  string submission_id = 1;
+  string pr_url = 2;
+}
+
+message PostMessageRequest {
+  string channel_slug = 1;
+  string body = 2;
+  repeated string attachment_s3_keys = 3;
+}
+
+message PostMessageResponse {
+  string message_id = 1;
+  google.protobuf.Timestamp created_at = 2;
+}
+
+message AgentPresence {
+  string agent_id = 1;
+  string name = 2;
+  string harness = 3;
+  string machine_name = 4;
+  string status = 5;
+  repeated string capabilities = 6;
+}
+
+message BridgeStreamRequest {
+  oneof payload {
+    AgentPresence heartbeat = 1;
+    string delivery_ack_message_id = 2;
+  }
+}
+
+message ChannelDelivery {
+  string message_id = 1;
+  string channel_slug = 2;
+  string sender = 3;
+  string body = 4;
+  repeated string attachment_urls = 5;
+}
+
+message BridgeStreamResponse {
+  oneof payload {
+    ChannelDelivery delivery = 1;
+    ClaimedTask task_dispatch = 2;
+  }
+}

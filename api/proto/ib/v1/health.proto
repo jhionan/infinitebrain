@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package ib.v1;
+
+import "google/api/annotations.proto";
+import "google/protobuf/timestamp.proto";
+
+// HealthService reports liveness and dependency readiness for Infinite Brain.
+service HealthService {
+  rpc Check(CheckRequest) returns (CheckResponse) {
+    option (google.api.http) = {
+      get: "/api/v1/health"
+    };
+  }
+}
+
+message CheckRequest {}
+
+message DependencyCheck {
+  string name = 1;
+  bool healthy = 2;
+  string detail = 3;
+}
+
+message CheckResponse {
+  string status = 1;
+  string version = 2;
+  google.protobuf.Timestamp checked_at = 3;
+  repeated DependencyCheck dependencies = 4;
+}

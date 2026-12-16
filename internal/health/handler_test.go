@@ -1,61 +1,74 @@
 package health_test
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	ibv1 "github.com/rian/infinite_brain/api/gen/ib/v1"
 	"github.com/rian/infinite_brain/internal/health"
 )
 
-func TestLiveHandler_Returns200(t *testing.T) {
-	checker := health.NewChecker()
-	h := health.NewHandler(checker)
-
-	req := httptest.NewRequest(http.MethodGet, "/health/live", nil)
-	rec := httptest.NewRecorder()
-	h.Live(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d", rec.Code)
-	}
-
-	var body map[string]interface{}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("body is not valid JSON: %v", err)
-	}
-	if body["status"] != "ok" {
-		t.Errorf("expected status=ok, got %v", body["status"])
-	}
+type stubProbe struct {
+	err error
 }
 
-func TestReadyHandler_AllHealthy_Returns200(t *testing.T) {
-	checker := health.NewChecker(
-		health.WithProbe("db", &fakeProbe{}),
-	)
-	h := health.NewHandler(checker)
+func (s stubProbe) Ping(_ context.Context) error { return s.err }
 
-	req := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
-	rec := httptest.NewRecorder()
-	h.Ready(rec, req)
+func TestHealthHandler_Check_ReportsHealthyAndDegraded(t *testing.T) {
+	t.Run("all healthy", func(t *testing.T) {
+		h := health.NewHandler(health.HandlerParams{
+			Version: "v2.0.0",
+			Probes:  []health.NamedProbe{{Name: "postgres", Probe: stubProbe{}}},
+		})
+		resp, err := h.Check(context.Background(), &ibv1.CheckRequest{})
+		if err != nil {
+			t.Fatalf("Check() error: %v", err)
+		}
+		if resp.GetStatus() != "ok" {
+			t.Errorf("status = %q, want ok", resp.GetStatus())
+		}
+	})
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d", rec.Code)
-	}
+	t.Run("dependency unhealthy", func(t *testing.T) {
+		h := health.NewHandler(health.HandlerParams{
+			Version: "v2.0.0",
+			Probes:  []health.NamedProbe{{Name: "postgres", Probe: stubProbe{err: errors.New("connection refused")}}},
+		})
+		resp, err := h.Check(context.Background(), &ibv1.CheckRequest{})
+		if err != nil {
+			t.Fatalf("Check() error: %v", err)
+		}
+		if resp.GetStatus() != "degraded" {
+			t.Errorf("status = %q, want degraded", resp.GetStatus())
+		}
+	})
 }
 
-func TestReadyHandler_UnhealthyProbe_Returns503(t *testing.T) {
-	checker := health.NewChecker(
-		health.WithProbe("db", &fakeProbe{err: errFake}),
-	)
-	h := health.NewHandler(checker)
+func TestHealthHandler_Ready_HTTPStatusCodes(t *testing.T) {
+	tests := []struct {
+		name     string
+		probeErr error
+		wantCode int
+	}{
+		{"ready", nil, http.StatusOK},
+		{"not ready", errors.New("down"), http.StatusServiceUnavailable},
+	}
 
-	req := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
-	rec := httptest.NewRecorder()
-	h.Ready(rec, req)
-
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("expected 503, got %d", rec.Code)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := health.NewHandler(health.HandlerParams{
+				Version: "dev",
+				Probes:  []health.NamedProbe{{Name: "postgres", Probe: stubProbe{err: tt.probeErr}}},
+			})
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/health/ready", http.NoBody)
+			h.Ready(rec, req)
+			if rec.Code != tt.wantCode {
+				t.Errorf("HTTP status = %d, want %d", rec.Code, tt.wantCode)
+			}
+		})
 	}
 }
