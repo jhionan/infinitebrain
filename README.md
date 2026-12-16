@@ -107,7 +107,8 @@ internal/                → Business logic, layered by domain
   compliance/            → Audit log, PHI encryption, AI usage register
 pkg/                     → Zero-business-logic utilities (config, logger, errors)
 db/
-  schema/                → Atlas HCL schema files (source of truth)
+  migrations/            → Versioned PostgreSQL scripts used by sqlc and tests
+  schema/                → Existing Atlas HCL used by make db-migrate during the transition
   queries/               → sqlc SQL input
   sqlc/                  → Generated type-safe query code
 features/                → Detailed spec for every task (read before implementing)
@@ -124,14 +125,14 @@ No SQL in services. No business logic in handlers. No layer skipping.
 | Layer | Technology |
 |---|---|
 | Language | Go 1.26.1 |
-| API | connect-go (Buf) — REST + gRPC + gRPC-Web from one handler |
+| API | Protobuf contracts and Buf code generation for Connect, gRPC and gRPC-Web. REST mappings are planned. |
 | Database | PostgreSQL 18.3 + pgvector (HNSW) |
-| Migrations | Atlas (schema-as-code HCL) |
+| Migrations | [Goose and versioned SQL](features/092-goose/README.md) selected. The current Makefile still runs Atlas. |
 | Query layer | sqlc (type-safe generated code) |
 | Cache / pub-sub | Valkey 9 (open-source Redis fork, Linux Foundation) |
-| Background jobs | River (PostgreSQL-native, transactional enqueue) |
+| Background jobs | River proposed for PostgreSQL jobs. Workflow orchestration is under evaluation. |
 | Auth | JWT + argon2id + server-side pepper |
-| Secrets / KMS | OpenBao (open-source Vault fork, MPL-2.0) |
+| Secrets / KMS | The server reads environment variables. Compose includes OpenBao for development only. |
 | AI | Claude (Anthropic) — provider interface; pluggable |
 | Embeddings | text-embedding-3-small (via provider interface) |
 | Voice | OpenAI Whisper |

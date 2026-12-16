@@ -27,7 +27,7 @@
 | Language | Go 1.26.1 |
 | Purpose | Intelligence layer that fights entropy at every scale — individual → team → org → beyond |
 | Architecture | Modular monolith → microservices when justified |
-| API style | connect-go: REST/HTTP-JSON + gRPC + gRPC-Web from a single handler |
+| API style | Protobuf service contracts, Buf code generation and explicit HTTP mappings for REST |
 
 ---
 
@@ -38,15 +38,15 @@
 | Layer | Technology | Reason |
 |---|---|---|
 | Language | Go 1.26.1 | Latest stable; performance, simplicity, excellent concurrency |
-| API Framework | connect-go (`connectrpc.com/connect`) | Single handler serves REST/HTTP-JSON + gRPC + gRPC-Web; `.proto` files are the contract; generated via Buf |
+| API Framework | Protobuf, Buf and Connect Go | The existing plugins generate messages and Connect handlers. Resource-oriented REST routes require an HTTP mapping layer. |
 | OIDC | `github.com/coreos/go-oidc/v3` | Standard OIDC token validation; works with Zitadel, Keycloak, Okta, any OIDC provider |
 | Database | PostgreSQL 18.3 + pgvector | Relational + vector embeddings; latest stable |
-| Migrations | Atlas (`ariga.io/atlas`) | Schema-as-code; runs migrations in transactions; multi-branch integrity |
+| Migrations | [Goose](../features/092-goose/README.md) | One ordered SQL history for PostgreSQL, tests and sqlc. T-092 tracks conversion of the existing Atlas setup. |
 | ORM/Query | sqlc (`github.com/sqlc-dev/sqlc`) | Type-safe SQL, no magic, generated code |
 | Cache/Pub-Sub | Valkey 9 (`github.com/valkey-io/valkey-go`) | Open source Redis fork (BSD-3); backed by Linux Foundation, AWS, Google; drop-in compatible |
-| Background Jobs | River (`github.com/riverqueue/river`) | PostgreSQL-native job queue; transactional enqueue; no separate infra |
+| Background jobs | River proposed for jobs, Temporal under consideration for workflows | Neither is wired into the server. See [Background jobs](#background-jobs). |
 | Auth | JWT (`github.com/golang-jwt/jwt/v5`) + argon2id + pepper | Stateless auth with refresh token rotation; argon2id + server-side pepper (OWASP 2026) |
-| Secrets / KMS | OpenBao (`openbao/openbao`) | Open source Vault fork (MPL-2.0); dynamic secrets, auto-rotation, encryption-as-a-service |
+| Secrets / KMS | Environment variables today | Compose starts OpenBao. The [key management proposal](../features/104-compliance/README.md#openbao-integration) describes future integration. |
 | Config | cleanenv (`github.com/ilyakaznacheev/cleanenv`) | Struct-based, no global state, env + yaml, minimal dependencies |
 | Logger | slog (stdlib) | Go 1.21 standard library; zero dependencies; structured JSON logs |
 | Validation | go-playground/validator | Struct tag validation (Huma also validates at HTTP layer) |
@@ -96,7 +96,8 @@ infinite_brain/
 │   ├── errors/                  # Typed error handling
 │   └── middleware/              # HTTP middleware (auth, logging, rate limit)
 ├── api/
-│   └── http/                    # OpenAPI spec, handler registration
+│   ├── proto/                   # Protobuf service definitions
+│   └── gen/                     # Generated Go messages and Connect handlers
 ├── db/
 │   ├── migrations/              # SQL migration files (goose)
 │   ├── queries/                 # SQL query files (sqlc input)
@@ -167,7 +168,16 @@ internal/<domain>/
 
 ### API Design
 
-- All endpoints: `/api/v1/<resource>`
+Keep Protobuf as the service contract. For REST resources, declare the HTTP verb,
+path and body with `google.api.http` so that HTTP and RPC clients can share one
+implementation. The current server registers Ping through Connect and uses explicit
+HTTP handlers for auth, organizations and notes. The REST adapter is still open.
+[gRPC-Gateway](https://github.com/grpc-ecosystem/grpc-gateway) generates Go proxy
+code. [Vanguard](https://github.com/connectrpc/vanguard-go/tree/v0.4.0) can map the
+same annotations to existing Connect v1 handlers at runtime. Verify existing HTTP
+response bodies, status codes and pagination before replacing published routes.
+
+- REST resource paths use `/api/v1/<resource>`
 - Response envelope:
   ```json
   { "data": {...}, "meta": {...}, "error": null }
@@ -264,7 +274,7 @@ All AI calls go through this interface. The concrete implementation can be swapp
 ```
 Capture Input
     ↓
-Inbox Queue (Redis/Asynq)
+Inbox queue
     ↓
 AI Worker picks up job
     ↓
@@ -290,7 +300,14 @@ Notify user (if relevant)
 
 ## Background Jobs
 
-All async work runs via Asynq workers:
+The jobs below are proposals. [River](https://riverqueue.com/docs/transactional-enqueueing)
+can enqueue a job in the same PostgreSQL transaction as a business change.
+An application using the open-source queue would persist review states and decide
+when to enqueue the next step. [Temporal](https://docs.temporal.io/) can instead
+coordinate a long-running workflow that waits for a decision, resumes after a
+restart and routes a rejection back to planning. It requires a Temporal service
+and workers. The choice is open. In either design, retain the reviewed revision,
+the decision and its evidence in the project record.
 
 | Job | Trigger | Description |
 |---|---|---|

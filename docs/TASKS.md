@@ -63,7 +63,7 @@ Someday:  Post-MVP                 → clearly parked
 | T-106 | README.md — portfolio-grade | `planned` | — | Badges, Mermaid architecture diagram, quick start, stack rationale, links to ADRs |
 | T-107 | Open source hygiene | `planned` | — | CONTRIBUTING.md, SECURITY.md, CHANGELOG.md, .github/ISSUE_TEMPLATE/, .github/pull_request_template.md |
 | T-108 | Dockerfile — multi-stage + distroless | `completed` | features/108-dockerfile/ | Builder stage (Go 1.26.1) + gcr.io/distroless/static final; non-root user; no shell |
-| T-109 | Architecture Decision Records (ADRs) | `planned` | docs/decisions/ | One ADR per key decision: connect-go, Valkey, River, OpenBao, Atlas, pgvector, AGPL-3.0 |
+| T-109 | Architecture Decision Records (ADRs) | `planned` | docs/decisions/ | Record decisions for Protobuf, Connect, Valkey, orchestration, secret storage, Goose, pgvector and AGPL-3.0 |
 
 ---
 
@@ -75,7 +75,8 @@ Someday:  Post-MVP                 → clearly parked
 |---|---|---|---|---|
 | T-002 | Core configuration system (cleanenv, env + yaml) | `completed` | features/002-config/ | pkg/config — 7 tests |
 | T-003 | Structured logger (slog) | `completed` | features/003-logger/ | pkg/logger — 4 tests |
-| T-004 | PostgreSQL 18.3 + Atlas migrations | `completed` | features/004-database/ | pgvector enabled; Atlas schema-as-code; reversible migrations |
+| T-004 | PostgreSQL 18.3 database foundation | `completed` | features/004-database/ | Original Atlas setup. T-092 covers the transition to Goose. |
+| T-092 | Use Goose for versioned PostgreSQL migrations | `planned` | features/092-goose/ | Use one SQL history for setup, tests, and sqlc. Preserve existing databases during adoption. |
 | T-005 | Valkey 9 connection pool | `completed` | features/005-valkey/ | Replaces Redis; pkg/cache; connection health check |
 | T-090 | Docker Compose dev environment | `completed` | features/090-docker/ | PostgreSQL 18, Valkey 9, MinIO, OpenBao, Jaeger |
 
@@ -87,8 +88,8 @@ Someday:  Post-MVP                 → clearly parked
 
 | ID | Task | Status | Feature Spec | Notes |
 |---|---|---|---|---|
-| T-112 | connect-go server (REST + gRPC + gRPC-Web, graceful shutdown) | `completed` | features/112-server/ | Single handler serves all three protocols; replaces Chi + separate gRPC server; buf + protovalidate |
-| T-103 | Protocol Buffers — service definitions + buf codegen | `completed` | features/103-grpc/ | api/proto/; common/v1, capture/v1, ai/v1, knowledge/v1, memory/v1; make proto target |
+| T-112 | Connect Go server and graceful shutdown | `completed` | features/112-server/ | The HTTP mux mounts Connect for Ping. Auth, organizations and notes use HTTP handlers. |
+| T-103 | Protocol Buffers and Buf code generation | `completed` | features/103-grpc/ | Buf generates Go messages and Connect handlers. REST mapping is pending. |
 | T-110 | Health + readiness endpoints | `completed` | features/110-health/ | GET /health/live (liveness), GET /health/ready (readiness: DB + Valkey + migrations); used by k8s probes |
 | T-111 | Observability foundation | `completed` | features/111-observability/ | Correlation/trace IDs on every request; slog fields; OTEL traces to Tempo; Prometheus /metrics; request ID in response headers |
 | T-091 | CI pipeline (GitHub Actions) | `completed` | features/091-ci/ | test + lint + build + security scan; Go 1.26.1, pgvector/pgvector:pg18, valkey:9-alpine |
@@ -103,7 +104,7 @@ Someday:  Post-MVP                 → clearly parked
 |---|---|---|---|---|
 | T-098 | Security hardening middleware | `completed` | features/098-security/ | HTTP security headers; Valkey sliding-window rate limiter; account lockout; prompt injection guard (PromptGuard) |
 | T-099 | Honeypot endpoints | `completed` | features/099-honeypot/ | 8 fake endpoints; hit logging; progressive auto-block (2→24h, 5→7d, 10→permanent); fake .env with realistic credentials |
-| T-104 | SOC2 + HIPAA compliance | `completed` | features/104-compliance/ | Field-level AES-256-GCM; OpenBao key management; tamper-evident audit log (hash chain); salt+pepper passwords; auto-rotation; BAA support; right to erasure |
+| T-104 | SOC2 + HIPAA compliance | `completed` | features/104-compliance/ | Historical status. The open-source build includes a no-op compliance audit implementation. The production proposal describes OpenBao key rotation. |
 
 ---
 
@@ -113,7 +114,7 @@ Someday:  Post-MVP                 → clearly parked
 
 | ID | Task | Status | Feature Spec | Notes |
 |---|---|---|---|---|
-| T-007 | Auth system — JWT + argon2id + pepper + refresh token rotation | `completed` | features/007-auth/ | JWTAuthenticator implements Authenticator interface; stateless; argon2id with pepper from OpenBao |
+| T-007 | Auth system — JWT + argon2id + pepper + refresh token rotation | `completed` | features/007-auth/ | The server reads the signing key and password pepper from environment variables. |
 | T-008 | User model + registration / login API | `completed` | features/008-users/ | internal/auth; users table; email verification; password reset |
 | T-101 | Multi-tenancy — organizations + members | `completed` | features/101-multi-tenancy/ | organizations + org_members tables; org_id on all data tables; PostgreSQL RLS; personal org auto-created on signup |
 | T-100 | Zitadel SSO — OIDC integration | `planned` | features/100-zitadel-sso/ | OIDCAuthenticator via go-oidc/v3; same Authenticator interface as T-007; personal access tokens (ibpat_ prefix); Zitadel in docker-compose |
@@ -456,10 +457,9 @@ Someday:  Post-MVP                 → clearly parked
 
 | ID | Task | Reason |
 |---|---|---|
-| T-006 | HTTP server (Chi router) | Replaced by connect-go (T-112) — single handler serves REST + gRPC + gRPC-Web |
-| T-092 | Database migration strategy (goose) | Covered by Atlas in T-004 — goose replaced with Atlas |
+| T-006 | HTTP server (Chi router) | Replaced by the Go HTTP mux with Connect support in T-112. |
 | T-094 | Rate limiting task (standalone) | Absorbed into T-098 (security hardening) |
-| T-095 | API documentation (OpenAPI/Swagger) | connect-go + buf generates OpenAPI 3.1 from proto files automatically |
+| T-095 | API documentation (OpenAPI/Swagger) | Originally deferred in favor of Protobuf tooling. The current Buf configuration has no OpenAPI generator. |
 
 ---
 

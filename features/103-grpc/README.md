@@ -1,5 +1,11 @@
 # T-103 — gRPC + Protocol Buffers
 
+> **Current direction, 16 December 2026.** Keep Protobuf and Buf. The
+> [API design](../../docs/ARCHITECTURE.md#api-design) supersedes the Huma,
+> separate listener and generator examples below. The current
+> [Buf configuration](../../buf.gen.yaml) generates Go messages and Connect handlers.
+> The REST adapter is still under review.
+
 ## Overview
 
 Add gRPC as the internal service communication layer and foundation for the external SDK. REST (Huma v2) remains the external user-facing API. gRPC handles two distinct use cases:

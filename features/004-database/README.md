@@ -5,7 +5,9 @@
 Establish the database foundation: connection pooling, schema-as-code migrations with Atlas,
 pgvector for embeddings, and the core schema conventions that every table in this project follows.
 
-This spec defines the patterns. Every future migration inherits them.
+This document records the original database foundation. The migration strategy
+below describes the original Atlas setup. [T-092](../092-goose/README.md)
+supersedes that choice with Goose and versioned SQL.
 
 ---
 
