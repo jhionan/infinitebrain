@@ -107,14 +107,16 @@ An eligible agent requests work with its `agent_id`, `capabilities` (e.g., `["go
    - The initiative is `executing` or `verifying`, and the project is not archived
    - All `required_capabilities` are a subset of the agent's `capabilities`
    - Zero active `resource_locks` overlap the task's `write_scope` globs or `exclusive_locks`
-   - Project active review queue is below `human_review_wip_limit`
+   - New `factory` Wave 0 work is below the project's `max_pending_human_reviews` limit
    - Initiative spend is below `budget_usd`
 2. Lock the task row with `FOR UPDATE SKIP LOCKED`.
 3. Increment monotonic `fencing_token`, insert `task_leases` (TTL = 5 min), insert `resource_locks` rows for every declared `write_scope` and `exclusive_locks` entry, transition `tasks.status = 'claimed'`, and record `activity_events`.
 
+Write scopes use repository-relative paths separated by `/`. Repeated separators and `.` components are normalized. Blank scopes, absolute paths, backslashes and `..` components grant no files. A single `*` matches within one component. A whole `**` component matches zero or more components, so `internal/**/invoice.go` covers both `internal/invoice.go` and `internal/billing/invoice.go`. The scheduler conservatively reserves overlapping literal prefixes. The broker checks each file against the full pattern.
+
 ### 4.3 Heartbeats, Expiry, & Fencing Protection
-- Active agents call `RenewLease` every 30–60 seconds.
-- A periodic River job (`ReapExpiredLeases`, every 30s) expires leases where `expires_at < now()`, releases their `resource_locks`, and returns tasks to `ready` (up to `max_attempts`, after which it escalates to `paused`).
+- Active agents call `RenewLease` every 30–60 seconds. A renewal must match the owning agent and fencing token, extend the deadline and reach the locked row before expiry according to PostgreSQL's clock.
+- A periodic River job (`ReapExpiredLeases`, every 30s) expires leases where `expires_at <= statement_timestamp()`, releases their `resource_locks`, and returns tasks to `ready` (up to `max_attempts`, after which it escalates to `paused`).
 - Every write (`SubmitTask`, `UploadEvidence`, `BrokerAction`) must present the current `fencing_token`. Stale tokens from zombie/reconnected agents are deterministically rejected with `FailedPrecondition`.
 
 ### 4.4 Independent Verification & Evidence Rule
@@ -135,8 +137,8 @@ All workflow transitions run behind the `Orchestrator` interface:
 ```go
 type Orchestrator interface {
     StartInitiative(ctx context.Context, params StartInitiativeParams) error
-    SubmitReviewDecision(ctx context.Context, params ReviewDecisionParams) error
-    SubmitTaskResult(ctx context.Context, params TaskResultParams) error
+    SubmitReviewDecision(ctx context.Context, params *ReviewDecisionParams) (InitiativeStatus, error)
+    SubmitTaskResult(ctx context.Context, params *TaskResultParams) error
     HandleLeaseExpired(ctx context.Context, params LeaseExpiredParams) error
 }
 ```

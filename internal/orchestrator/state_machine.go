@@ -163,7 +163,6 @@ var fastTransitions = map[InitiativeStatus]map[InitiativeStatus]bool{
 	},
 	StatusExecuting: {
 		StatusVerifying: true,
-		StatusDone:      true,
 		StatusPaused:    true,
 		StatusCancelled: true,
 	},
@@ -258,19 +257,21 @@ func CanTransition(params TransitionParams) bool {
 	return table[params.From][params.To]
 }
 
+func stagesFor(track Track) []InitiativeStatus {
+	switch track {
+	case TrackFactory:
+		return factoryStages
+	case TrackFast:
+		return fastStages
+	default:
+		return nil
+	}
+}
+
 // CanResume reports whether a paused initiative may go back to To: either the stage it was
 // paused in, or an earlier work stage. It never moves past a gate that was still pending.
 func CanResume(params ResumeParams) bool {
-	var stages []InitiativeStatus
-	switch params.Track {
-	case TrackFactory:
-		stages = factoryStages
-	case TrackFast:
-		stages = fastStages
-	default:
-		return false
-	}
-
+	stages := stagesFor(params.Track)
 	pausedAt := slices.Index(stages, params.PausedFrom)
 	resumeAt := slices.Index(stages, params.To)
 	if pausedAt < 0 || resumeAt < 0 {
@@ -286,6 +287,12 @@ func NextStatusForReview(params *ReviewRoutingParams) (InitiativeStatus, error) 
 	rule, ok := gateRules[params.Gate]
 	if !ok {
 		return "", apperr.ErrValidation.WithMessage(fmt.Sprintf("unsupported review gate %q", params.Gate))
+	}
+	// The first Gate 2 approval stays in place, so CanTransition alone cannot validate its track.
+	if !slices.Contains(stagesFor(params.Track), rule.waitingStatus) {
+		return "", apperr.ErrPreconditionFailed.WithMessage(
+			fmt.Sprintf("gate %q is unavailable on track %q", params.Gate, params.Track),
+		)
 	}
 	if params.CurrentStatus != rule.waitingStatus {
 		return "", apperr.ErrPreconditionFailed.WithMessage(

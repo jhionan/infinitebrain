@@ -1,5 +1,5 @@
 .PHONY: all build run test test-integration lint fmt vet clean \
-        db-migrate db-rollback db-status db-generate proto \
+        db-migrate db-rollback db-status db-generate proto check-generated \
         docker-up docker-down docker-reset help
 
 BIN_DIR := bin
@@ -40,6 +40,18 @@ proto:
 db-generate:
 	sqlc generate
 
+# Generate in an empty tree to catch deleted inputs and new files without changing the checkout.
+check-generated:
+	@set -eu; \
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	mkdir "$$tmp/api" "$$tmp/db"; \
+	cp Makefile go.mod go.sum buf.yaml buf.gen.yaml buf.lock sqlc.yaml "$$tmp"; \
+	cp -R api/proto "$$tmp/api"; \
+	cp -R db/queries db/migrations "$$tmp/db"; \
+	$(MAKE) -C "$$tmp" proto db-generate; \
+	diff -ru api/gen "$$tmp/api/gen"; \
+	diff -ru db/sqlc "$$tmp/db/sqlc"
+
 db-migrate:
 	@$(LOAD_ENV) go run ./cmd/ib migrate up
 
@@ -71,6 +83,7 @@ help:
 	@echo "  make lint               Run golangci-lint"
 	@echo "  make proto              Lint and regenerate Protobuf / Connect-Go code"
 	@echo "  make db-generate        Regenerate sqlc Go query code"
+	@echo "  make check-generated    Check committed Protobuf, Connect-Go and sqlc output"
 	@echo "  make db-migrate         Apply embedded Goose migrations"
 	@echo "  make db-rollback        Roll back last Goose migration"
 	@echo "  make db-status          Print current Goose schema version"

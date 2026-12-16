@@ -222,6 +222,13 @@ func TestWriteScopesOverlap(t *testing.T) {
 		{"internal/**", "internal/billing/sub/**", true},
 		{"db/migrations/*billing*.sql", "db/migrations/*auth*.sql", true}, // One name can match both.
 		{"./internal/billing/**", " internal/billing/calc.go", true},
+		{"././internal//billing/./**", "internal/billing/calc.go", true},
+		{"internal/*/**", "internal/billing/sub/calc.go", true},
+		{"internal/**/a.go", "internal/a.go", true},
+		{"  ", "docs/readme.md", false},
+		{"./", "**", false},
+		{"a/../**", "a/b.go", false},
+		{"\tinternal/billing/**", "internal/billing/a.go", true},
 		{"**", "docs/readme.md", true},
 		{"internal/[ab]/x.go", "internal/a/x.go", true},
 		{"internal/billing/**", "internal/auth/**", false},
@@ -308,14 +315,56 @@ func TestClaim_ConcurrentClaimsNeverShareWriteScope(t *testing.T) {
 	}
 }
 
+func TestRenewTaskLease_OnlyExtendsLiveOwnership(t *testing.T) {
+	pool := newMigratedPool(t)
+	for _, tt := range []struct {
+		name    string
+		change  string
+		renewed bool
+	}{
+		{"live heartbeat", "SELECT 1", true},
+		{"expired before cleanup", "UPDATE task_leases SET expires_at = now() - interval '1 minute'", false},
+		{"at expiration", "UPDATE task_leases SET expires_at = now()", false},
+		{"expires during the transaction", "UPDATE task_leases SET expires_at = clock_timestamp()", false},
+		{"old fence", "UPDATE task_leases SET fencing_token = fencing_token + 1", false},
+		{"different agent", `WITH other AS (
+			INSERT INTO agent_identities (name, kind, token_hash) VALUES ('other', 'cli', 'other') RETURNING id
+		)
+		UPDATE task_leases SET agent_id = (SELECT id FROM other)`, false},
+		{"released", "UPDATE task_leases SET status = 'released'", false},
+		{"delayed heartbeat cannot shorten lease", "UPDATE task_leases SET expires_at = now() + interval '10 minutes'", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			inRollbackTx(t, pool, func(t *testing.T, s *swarm) {
+				s.addReadyTask(&taskSeed{key: "T1"})
+				s.mustClaim("T1")
+				req := sqlcdb.RenewTaskLeaseParams{AgentID: s.agentID}
+				err := s.db.QueryRow(t.Context(), `SELECT id, fencing_token, now() + interval '5 minutes'
+					FROM task_leases WHERE agent_id = $1`, s.agentID).Scan(&req.ID, &req.FencingToken, &req.ExpiresAt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.exec(tt.change)
+				got, err := sqlcdb.New(s.db).RenewTaskLease(t.Context(), req)
+				if tt.renewed {
+					if err != nil || !got.ExpiresAt.Equal(req.ExpiresAt) {
+						t.Fatalf("renewal = (%v, %v), want expiry %v", got.ExpiresAt, err, req.ExpiresAt)
+					}
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("renewal = (%v, %v), want no rows", got.ExpiresAt, err)
+				}
+			})
+		})
+	}
+}
+
 func TestExpireStaleLeases_ReleasesLocksForOtherTasks(t *testing.T) {
 	pool := newMigratedPool(t)
 	inRollbackTx(t, pool, func(t *testing.T, s *swarm) {
 		s.addReadyTask(&taskSeed{key: "qa-1", wave: 1, exclusiveLocks: []string{"env:qa"}, writeScope: []string{"qa/**"}})
 		s.addReadyTask(&taskSeed{key: "qa-2", wave: 2, exclusiveLocks: []string{"env:qa"}, writeScope: []string{"qa/**"}})
-		if _, err := s.claim(s.db, -time.Minute); err != nil {
-			t.Fatalf("claim qa-1: %v", err)
-		}
+		s.mustClaim("qa-1")
+		s.exec("UPDATE task_leases SET expires_at = now()")
 
 		expired, err := sqlcdb.New(s.db).ExpireStaleLeases(context.Background())
 		if err != nil || len(expired) != 1 {

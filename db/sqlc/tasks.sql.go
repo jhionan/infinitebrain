@@ -60,9 +60,9 @@ const expireStaleLeases = `-- name: ExpireStaleLeases :many
 WITH expired AS (
     UPDATE task_leases
     SET status   = 'expired',
-        ended_at = now()
+        ended_at = statement_timestamp()
     WHERE status = 'active'
-      AND expires_at < now()
+      AND expires_at <= statement_timestamp()
     RETURNING id, task_id, agent_id, fencing_token
 ), released AS (
     DELETE FROM resource_locks rl
@@ -333,23 +333,41 @@ func (q *Queries) ReleaseResourceLocksByLease(ctx context.Context, leaseID uuid.
 }
 
 const renewTaskLease = `-- name: RenewTaskLease :one
+WITH held AS (
+    SELECT l.id, l.expires_at
+    FROM task_leases l
+    WHERE l.id = $2
+      AND l.agent_id = $3
+      AND l.fencing_token = $4
+      AND l.status = 'active'
+    FOR UPDATE
+)
 UPDATE task_leases
-SET last_heartbeat = now(),
-    expires_at     = $3
-WHERE id = $1
-  AND fencing_token = $2
-  AND status = 'active'
+SET last_heartbeat = clock_timestamp(),
+    expires_at     = $1
+WHERE task_leases.id = (
+    SELECT held.id FROM held
+    WHERE held.expires_at > clock_timestamp() AND held.expires_at < $1
+)
 RETURNING id, task_id, agent_id, fencing_token, attempt_number, branch_name, worktree_ref, status, leased_at, last_heartbeat, expires_at, ended_at
 `
 
 type RenewTaskLeaseParams struct {
-	ID           uuid.UUID `json:"id"`
-	FencingToken int64     `json:"fencing_token"`
 	ExpiresAt    time.Time `json:"expires_at"`
+	ID           uuid.UUID `json:"id"`
+	AgentID      uuid.UUID `json:"agent_id"`
+	FencingToken int64     `json:"fencing_token"`
 }
 
+// Check the database clock after taking the row lock. A heartbeat may have waited
+// beyond its deadline, even when the transaction started while the lease was live.
 func (q *Queries) RenewTaskLease(ctx context.Context, arg RenewTaskLeaseParams) (TaskLease, error) {
-	row := q.db.QueryRow(ctx, renewTaskLease, arg.ID, arg.FencingToken, arg.ExpiresAt)
+	row := q.db.QueryRow(ctx, renewTaskLease,
+		arg.ExpiresAt,
+		arg.ID,
+		arg.AgentID,
+		arg.FencingToken,
+	)
 	var i TaskLease
 	err := row.Scan(
 		&i.ID,

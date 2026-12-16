@@ -31,23 +31,26 @@ type TaskLeaseSnapshot struct {
 	ExpectedBranch     string
 }
 
+func (lease *TaskLeaseSnapshot) matchesIdentity(req *ExecutionRequest) bool {
+	return lease != nil && req != nil &&
+		lease.ProjectID != uuid.Nil && lease.ProjectID == req.ProjectID &&
+		lease.TaskID != uuid.Nil && lease.TaskID == req.TaskID &&
+		lease.AgentID != uuid.Nil && lease.AgentID == req.AgentID
+}
+
 // AuthorizeRequest checks that req belongs to the caller's own live lease at now, that its
 // fencing token is current, and that the capability, branch, and write_scope allow the action.
 func AuthorizeRequest(req *ExecutionRequest, lease *TaskLeaseSnapshot, now time.Time) error {
-	if req.ProjectID != lease.ProjectID || req.TaskID != lease.TaskID || req.AgentID != lease.AgentID {
-		return apperr.ErrForbidden.WithMessage(
-			fmt.Sprintf("agent %s does not hold the lease for task %s", req.AgentID, req.TaskID),
-		)
+	if !lease.matchesIdentity(req) {
+		return apperr.ErrForbidden.WithMessage("project, task and agent must match the lease")
 	}
 	if lease.Status != LeaseStatusActive || !now.Before(lease.ExpiresAt) {
 		return apperr.ErrPreconditionFailed.WithMessage(
 			fmt.Sprintf("lease for task %s is no longer active", req.TaskID),
 		)
 	}
-	if req.FencingToken != lease.ActiveFencingToken {
-		return apperr.ErrPreconditionFailed.WithMessage(
-			fmt.Sprintf("stale fencing token: got %d, active is %d", req.FencingToken, lease.ActiveFencingToken),
-		)
+	if req.FencingToken <= 0 || req.FencingToken != lease.ActiveFencingToken {
+		return apperr.ErrPreconditionFailed.WithMessage("task lease fencing token is missing or stale")
 	}
 
 	if !slices.Contains(lease.AllowedCaps, req.Capability) {
@@ -56,22 +59,19 @@ func AuthorizeRequest(req *ExecutionRequest, lease *TaskLeaseSnapshot, now time.
 		)
 	}
 
-	if req.Capability == CapGitPushBranch {
-		return authorizePush(req, lease)
+	if req.Capability == CapGitPushBranch || req.Capability == CapGitHubOpenPR {
+		return authorizeBranch(req, lease)
 	}
 	return nil
 }
 
-// authorizePush denies by default: a lease without a branch, a task without a write_scope, or a
-// push whose changed files are unknown is never authorized.
-func authorizePush(req *ExecutionRequest, lease *TaskLeaseSnapshot) error {
-	if lease.ExpectedBranch == "" {
-		return apperr.ErrForbidden.WithMessage("lease has no branch to push to")
+// authorizeBranch checks the source branch for both operations. Pushes also require a verified diff.
+func authorizeBranch(req *ExecutionRequest, lease *TaskLeaseSnapshot) error {
+	if strings.TrimSpace(lease.ExpectedBranch) == "" || req.Resource != lease.ExpectedBranch {
+		return apperr.ErrForbidden.WithMessage("source branch must match the leased branch")
 	}
-	if req.Resource != lease.ExpectedBranch {
-		return apperr.ErrForbidden.WithMessage(
-			fmt.Sprintf("push branch %q does not match leased branch %q", req.Resource, lease.ExpectedBranch),
-		)
+	if req.Capability == CapGitHubOpenPR {
+		return nil
 	}
 	if len(req.ChangedFiles) == 0 {
 		return apperr.ErrForbidden.WithMessage("push has no changed files to check against write_scope")
@@ -83,10 +83,9 @@ func authorizePush(req *ExecutionRequest, lease *TaskLeaseSnapshot) error {
 // pattern. An empty write_scope allows no files.
 func ValidateChangedFiles(changedFiles, writeScope []string) error {
 	for _, filePath := range changedFiles {
-		cleanPath := strings.TrimPrefix(path.Clean(filePath), "./")
-		if !matchesAnyScope(cleanPath, writeScope) {
+		if !matchesAnyScope(filePath, writeScope) {
 			return apperr.ErrForbidden.WithMessage(
-				fmt.Sprintf("file %q is outside task write_scope %v", cleanPath, writeScope),
+				fmt.Sprintf("file %q is outside task write_scope %v", filePath, writeScope),
 			)
 		}
 	}
@@ -94,22 +93,61 @@ func ValidateChangedFiles(changedFiles, writeScope []string) error {
 }
 
 func matchesAnyScope(filePath string, scopes []string) bool {
+	file := repositoryPath(filePath)
+	if file == nil {
+		return false
+	}
 	for _, rawScope := range scopes {
-		scope := strings.TrimPrefix(strings.TrimSpace(rawScope), "./")
-		if scope == "" {
-			continue
-		}
-		// Support recursive directory globs like "internal/billing/**".
-		if strings.HasSuffix(scope, "/**") {
-			prefix := strings.TrimSuffix(scope, "/**")
-			if filePath == prefix || strings.HasPrefix(filePath, prefix+"/") {
-				return true
-			}
-			continue
-		}
-		if matched, err := path.Match(scope, filePath); err == nil && matched {
+		scope := repositoryPath(strings.Trim(rawScope, " \t\n\r\f\v"))
+		if matchesScope(file, scope) {
 			return true
 		}
 	}
 	return false
+}
+
+// Keep normalization in sync with write_scope_prefix in PostgreSQL. Only scope
+// patterns are trimmed. Spaces in a filename are significant.
+func repositoryPath(raw string) []string {
+	if path.IsAbs(raw) || strings.Contains(raw, "\\") || slices.Contains(strings.Split(raw, "/"), "..") {
+		return nil
+	}
+	clean := path.Clean(raw)
+	if clean == "." {
+		return nil
+	}
+	return strings.Split(clean, "/")
+}
+
+// A whole ** segment consumes zero or more path components. On a mismatch,
+// retry the suffix after the most recent ** with one extra component consumed.
+func matchesScope(file, scope []string) bool {
+	i, j, star, retry := 0, 0, -1, 0
+	for i < len(file) {
+		if j < len(scope) && scope[j] == "**" {
+			star, retry = j, i
+			j++
+			continue
+		}
+		if j < len(scope) {
+			matched, err := path.Match(scope[j], file[i])
+			if err != nil {
+				return false
+			}
+			if matched {
+				i++
+				j++
+				continue
+			}
+		}
+		if star < 0 {
+			return false
+		}
+		retry++
+		i, j = retry, star+1
+	}
+	for j < len(scope) && scope[j] == "**" {
+		j++
+	}
+	return j == len(scope)
 }

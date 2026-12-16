@@ -57,7 +57,8 @@ type ExecutionRequest struct {
 	AgentID      uuid.UUID
 	FencingToken int64
 	Capability   Capability
-	Resource     string
+	// Resource is the leased source branch for both pushes and PRs.
+	Resource string
 	// ChangedFiles must be computed server-side from the pushed diff, never copied from the
 	// agent's own report: the write_scope check is only as trustworthy as this list.
 	ChangedFiles []string
@@ -72,5 +73,5 @@ type ExecutionResult struct {
 
 // CapabilityBroker authorizes, executes, scrubs, and audits agent operations.
 type CapabilityBroker interface {
-	Execute(ctx context.Context, req ExecutionRequest) (*ExecutionResult, error)
+	Execute(ctx context.Context, req *ExecutionRequest) (*ExecutionResult, error)
 }

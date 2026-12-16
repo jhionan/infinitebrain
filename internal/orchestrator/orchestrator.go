@@ -53,7 +53,7 @@ type LeaseExpiredParams struct {
 // alternative engines (e.g., Temporal) can implement this same contract without changing callers.
 type Orchestrator interface {
 	StartInitiative(ctx context.Context, params StartInitiativeParams) error
-	SubmitReviewDecision(ctx context.Context, params ReviewDecisionParams) (InitiativeStatus, error)
-	SubmitTaskResult(ctx context.Context, params TaskResultParams) error
+	SubmitReviewDecision(ctx context.Context, params *ReviewDecisionParams) (InitiativeStatus, error)
+	SubmitTaskResult(ctx context.Context, params *TaskResultParams) error
 	HandleLeaseExpired(ctx context.Context, params LeaseExpiredParams) error
 }

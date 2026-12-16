@@ -66,12 +66,24 @@ VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: RenewTaskLease :one
+-- Check the database clock after taking the row lock. A heartbeat may have waited
+-- beyond its deadline, even when the transaction started while the lease was live.
+WITH held AS (
+    SELECT l.id, l.expires_at
+    FROM task_leases l
+    WHERE l.id = sqlc.arg(id)
+      AND l.agent_id = sqlc.arg(agent_id)
+      AND l.fencing_token = sqlc.arg(fencing_token)
+      AND l.status = 'active'
+    FOR UPDATE
+)
 UPDATE task_leases
-SET last_heartbeat = now(),
-    expires_at     = $3
-WHERE id = $1
-  AND fencing_token = $2
-  AND status = 'active'
+SET last_heartbeat = clock_timestamp(),
+    expires_at     = sqlc.arg(expires_at)
+WHERE task_leases.id = (
+    SELECT held.id FROM held
+    WHERE held.expires_at > clock_timestamp() AND held.expires_at < sqlc.arg(expires_at)
+)
 RETURNING *;
 
 -- name: ExpireStaleLeases :many
@@ -79,9 +91,9 @@ RETURNING *;
 WITH expired AS (
     UPDATE task_leases
     SET status   = 'expired',
-        ended_at = now()
+        ended_at = statement_timestamp()
     WHERE status = 'active'
-      AND expires_at < now()
+      AND expires_at <= statement_timestamp()
     RETURNING id, task_id, agent_id, fencing_token
 ), released AS (
     DELETE FROM resource_locks rl

@@ -42,6 +42,27 @@ func TestCanTransition_FactoryAndFastTracks(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "fast track starts verification after executing",
+			params: orchestrator.TransitionParams{
+				Track: orchestrator.TrackFast, From: orchestrator.StatusExecuting, To: orchestrator.StatusVerifying,
+			},
+			want: true,
+		},
+		{
+			name: "fast track cannot skip verification",
+			params: orchestrator.TransitionParams{
+				Track: orchestrator.TrackFast, From: orchestrator.StatusExecuting, To: orchestrator.StatusDone,
+			},
+			want: false,
+		},
+		{
+			name: "fast track can complete after verification without a human evidence gate",
+			params: orchestrator.TransitionParams{
+				Track: orchestrator.TrackFast, From: orchestrator.StatusVerifying, To: orchestrator.StatusDone,
+			},
+			want: true,
+		},
+		{
 			name: "done is terminal",
 			params: orchestrator.TransitionParams{
 				Track: orchestrator.TrackFactory,
@@ -299,6 +320,14 @@ func TestNextStatusForReview_GateMustBeTheOneWaiting(t *testing.T) {
 		name   string
 		params orchestrator.ReviewRoutingParams
 	}{
+		{"first design approval on fast track", orchestrator.ReviewRoutingParams{
+			Track: orchestrator.TrackFast, CurrentStatus: orchestrator.StatusAwaitingPlanReview,
+			Gate: orchestrator.GateDesign, Decision: orchestrator.DecisionApproved,
+		}},
+		{"first plan approval on unknown track", orchestrator.ReviewRoutingParams{
+			Track: "unknown", CurrentStatus: orchestrator.StatusAwaitingPlanReview,
+			Gate: orchestrator.GatePlan, Decision: orchestrator.DecisionApproved,
+		}},
 		{"fast evidence approved while executing", orchestrator.ReviewRoutingParams{
 			Track: orchestrator.TrackFast, CurrentStatus: orchestrator.StatusExecuting,
 			Gate: orchestrator.GateEvidence, Decision: orchestrator.DecisionApproved,

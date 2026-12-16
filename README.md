@@ -8,6 +8,8 @@
 
 ## What It Is
 
+**Current status — Milestone 0.** The server exposes health checks and metrics. This branch also provides the database schema, generated API contracts, workflow rules, leasing queries and broker policy. The [rollout plan](docs/MILESTONES.md) tracks the services and integrations needed to run the full workflow below.
+
 Teams forget why business rules exist. Specs drift from code. AI coding agents hallucinate context, step on each other's branches, and claim "done" without proof. Meanwhile, humans drown in raw diffs, scattered tickets, and copy-pasted guidelines across ten tools.
 
 This is not a people problem. It is a systems problem.
@@ -144,6 +146,8 @@ Server: `http://localhost:8080` · Liveness: `GET /health/live` · Readiness: `G
 
 ## Developer Commands
 
+CI uses Buf 1.71.0 and sqlc 1.30.0. Buf runs the Protobuf and Connect-Go plugins locally using the versions in `go.mod`. Run `make check-generated` to compare a fresh generation with the files in your checkout without modifying them.
+
 ```bash
 make build              # Build ib-server, ib, and ib-bridge binaries
 make test               # Run unit tests with race detector
@@ -152,6 +156,7 @@ make lint               # Run golangci-lint
 make db-generate        # Regenerate sqlc code from db/migrations + db/queries
 make db-migrate         # Apply Goose migrations to DATABASE_URL
 make proto              # Regenerate Connect-Go + Protobuf code via Buf
+make check-generated    # Detect missing, stale or unexpected generated files
 make docker-up          # Start local Postgres 18 + MinIO
 make docker-down        # Stop local services
 make help               # List all targets

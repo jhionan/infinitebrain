@@ -55,6 +55,11 @@ func TestAuthorizeRequest_Allows(t *testing.T) {
 		mutate func(*fixture)
 	}{
 		{"push inside write_scope", func(*fixture) {}},
+		{"open PR from the leased branch", func(f *fixture) {
+			f.lease.AllowedCaps = []broker.Capability{broker.CapGitHubOpenPR}
+			f.req.Capability = broker.CapGitHubOpenPR
+			f.req.ChangedFiles = nil
+		}},
 		{"evidence upload for a task without branch or write_scope", func(f *fixture) {
 			f.lease.ExpectedBranch = ""
 			f.lease.AllowedWriteScope = nil
@@ -82,6 +87,22 @@ func TestAuthorizeRequest_Denies(t *testing.T) {
 		wantErr error
 	}{
 		{"stale fencing token", func(f *fixture) { f.req.FencingToken = 6 }, apperr.ErrPreconditionFailed},
+		{"unissued fencing token", func(f *fixture) {
+			f.req.FencingToken, f.lease.ActiveFencingToken = 0, 0
+		}, apperr.ErrPreconditionFailed},
+		{"missing project", func(f *fixture) { f.req.ProjectID, f.lease.ProjectID = uuid.Nil, uuid.Nil }, apperr.ErrForbidden},
+		{"missing task", func(f *fixture) { f.req.TaskID, f.lease.TaskID = uuid.Nil, uuid.Nil }, apperr.ErrForbidden},
+		{"missing agent", func(f *fixture) { f.req.AgentID, f.lease.AgentID = uuid.Nil, uuid.Nil }, apperr.ErrForbidden},
+		{"PR from another branch", func(f *fixture) {
+			f.lease.AllowedCaps = []broker.Capability{broker.CapGitHubOpenPR}
+			f.req.Capability = broker.CapGitHubOpenPR
+			f.req.Resource = "other"
+		}, apperr.ErrForbidden},
+		{"PR without a leased branch", func(f *fixture) {
+			f.lease.AllowedCaps = []broker.Capability{broker.CapGitHubOpenPR}
+			f.req.Capability = broker.CapGitHubOpenPR
+			f.lease.ExpectedBranch, f.req.Resource = "", ""
+		}, apperr.ErrForbidden},
 		{"capability not allowed", func(f *fixture) { f.req.Capability = broker.CapGitHubOpenPR }, apperr.ErrForbidden},
 		{"push to main", func(f *fixture) { f.req.Resource = "main" }, apperr.ErrForbidden},
 		{"edit outside write_scope", func(f *fixture) { f.req.ChangedFiles = []string{"internal/auth/middleware.go"} }, apperr.ErrForbidden},
@@ -108,6 +129,36 @@ func TestAuthorizeRequest_Denies(t *testing.T) {
 			tt.mutate(f)
 			if err := broker.AuthorizeRequest(&f.req, &f.lease, f.now); !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateChangedFiles_RepositoryGlobs(t *testing.T) {
+	for _, tt := range []struct {
+		scope, file string
+		allowed     bool
+	}{
+		{"**", "docs/readme.md", true},
+		{"./**", "a/b/c.go", true},
+		{"././internal//billing/./**", "internal/billing/a.go", true},
+		{"internal/*/**", "internal/billing/sub/a.go", true},
+		{"internal/**/a.go", "internal/a.go", true},
+		{"internal/**/a.go", "internal/billing/sub/a.go", true},
+		{"internal/**/a.go", "internal/billing/sub/b.go", false},
+		{"internal/*", "internal/billing/a.go", false},
+		{"internal/[ab]/*.go", "internal/a/x.go", true},
+		{"internal/billing/**", "internal/billing2/a.go", false},
+		{"  ", "a.go", false},
+		{"**", "", false},
+		{"**", "/a.go", false},
+		{"**", "../a.go", false},
+		{"a/../**", "a.go", false},
+	} {
+		t.Run(tt.scope+" vs "+tt.file, func(t *testing.T) {
+			err := broker.ValidateChangedFiles([]string{tt.file}, []string{tt.scope})
+			if (err == nil) != tt.allowed || (err != nil && !errors.Is(err, apperr.ErrForbidden)) {
+				t.Fatalf("ValidateChangedFiles = %v, want allowed=%v", err, tt.allowed)
 			}
 		})
 	}
